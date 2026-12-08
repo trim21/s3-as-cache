@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -16,7 +17,10 @@ import (
 )
 
 func newSaveCommand(opts Options) *cobra.Command {
-	var paths []string
+	var (
+		paths    []string
+		metadata []string
+	)
 
 	cmd := &cobra.Command{
 		Use:     "save",
@@ -25,16 +29,44 @@ func newSaveCommand(opts Options) *cobra.Command {
 		Example: "  s3cache save --path ~/.cargo/registry --path target",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runSave(cmd.Context(), opts, paths)
+			meta, err := parseMetadata(metadata)
+			if err != nil {
+				return err
+			}
+			return runSave(cmd.Context(), opts, paths, meta)
 		},
 	}
 
 	cmd.Flags().StringArrayVar(&paths, "path", nil, "file, directory or glob pattern to cache (repeatable; supports ** and !pattern)")
+	cmd.Flags().StringArrayVar(&metadata, "metadata", nil, "extra S3 user metadata as key=value, for debugging (repeatable)")
 
 	return cmd
 }
 
-func runSave(ctx context.Context, opts Options, paths []string) error {
+// parseMetadata turns --metadata key=value pairs into the map the store attaches
+// to the object. Keys are lowercased because S3 treats user metadata keys as
+// case insensitive and returns them lowercase.
+func parseMetadata(values []string) (map[string]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+
+	metadata := make(map[string]string, len(values))
+	for _, pair := range values {
+		key, value, ok := strings.Cut(pair, "=")
+		key = strings.TrimSpace(key)
+		if !ok || key == "" {
+			return nil, usagef("--metadata %q: want key=value with a non-empty key", pair)
+		}
+		if strings.ContainsAny(key+value, "\x00\n\r") {
+			return nil, usagef("--metadata %q must not contain control characters", pair)
+		}
+		metadata[strings.ToLower(key)] = value
+	}
+	return metadata, nil
+}
+
+func runSave(ctx context.Context, opts Options, paths []string, metadata map[string]string) error {
 	conf, err := loadSaveSettings(newConfig())
 	if err != nil {
 		return err
@@ -108,7 +140,7 @@ func runSave(ctx context.Context, opts Options, paths []string) error {
 		return failuref("rewind temporary archive: %w", err)
 	}
 
-	err = sess.store.Put(ctx, objectKey, tmp, size, !conf.overwrite)
+	err = sess.store.Put(ctx, objectKey, tmp, size, !conf.overwrite, metadata)
 	if errors.Is(err, store.ErrAlreadyExists) {
 		log.infof("cache entry %q already exists, not overwriting", cacheKey)
 		return nil

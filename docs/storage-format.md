@@ -70,8 +70,10 @@ A cache key is therefore a claim on content: reusing a key with different
 content is only possible with an explicit overwrite.
 
 Objects up to 5 GiB are written with a single `PutObject`, larger archives go
-through a multipart upload (64 MiB parts, 4 in flight). No object metadata,
-tagging or content type is set; readers must not depend on any.
+through a multipart upload (64 MiB parts, 4 in flight). No tagging or content
+type is set. `save --metadata key=value` attaches S3 user metadata (sent as
+`x-amz-meta-<key>`); it exists for debugging only and readers must not depend on
+it.
 
 ## Archive
 

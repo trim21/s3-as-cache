@@ -3,8 +3,10 @@ package cli
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -135,6 +137,51 @@ func TestSaveThenRestore(t *testing.T) {
 	}
 	if got := readTestFile(t, file); got != `{"version":1}` {
 		t.Fatalf("restored content = %q", got)
+	}
+}
+
+// recordingStore captures the metadata of the last Put before delegating to a
+// Local store.
+type recordingStore struct {
+	*store.Local
+	metadata map[string]string
+}
+
+func (r *recordingStore) Put(ctx context.Context, key string, body io.Reader, size int64, ifAbsent bool, metadata map[string]string) error {
+	r.metadata = metadata
+	return r.Local.Put(ctx, key, body, size, ifAbsent, metadata)
+}
+
+func TestSavePassesMetadata(t *testing.T) {
+	clearEnv(t)
+	t.Setenv(envS3, "s3://bucket/ci")
+	t.Setenv(envKey, "k1")
+	t.Setenv(envAccessKey, "ak")
+	t.Setenv(envSecretKey, "sk")
+
+	rec := &recordingStore{Local: &store.Local{Root: t.TempDir()}}
+	deps := t.TempDir()
+	writeTestFile(t, filepath.Join(deps, "a.txt"), "a")
+
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{
+		"save", "--path", deps,
+		"--metadata", "Build-Id=42",
+		"--metadata", "note=hello world",
+	}, Options{
+		Stdout: &stdout,
+		Stderr: &stderr,
+		OpenStore: func(store.S3Config) (store.Store, error) {
+			return rec, nil
+		},
+	})
+	if code != 0 {
+		t.Fatalf("save exited with %d:\n%s", code, stderr.String())
+	}
+
+	want := map[string]string{"build-id": "42", "note": "hello world"}
+	if !reflect.DeepEqual(rec.metadata, want) {
+		t.Fatalf("metadata = %v, want %v", rec.metadata, want)
 	}
 }
 
@@ -450,6 +497,7 @@ func TestUsageErrors(t *testing.T) {
 		"no command":      {},
 		"unknown command": {"cheese"},
 		"missing path":    {"save"},
+		"bad metadata":    {"save", "--metadata", "nokey"},
 	}
 	for name, args := range tests {
 		t.Run(name, func(t *testing.T) {

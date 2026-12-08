@@ -77,7 +77,8 @@ func (l *Local) Get(_ context.Context, key string) (io.ReadCloser, error) {
 	return f, nil
 }
 
-func (l *Local) Put(_ context.Context, key string, body io.Reader, _ int64, ifAbsent bool) error {
+// Put ignores metadata: a plain directory has nowhere to put user metadata.
+func (l *Local) Put(_ context.Context, key string, body io.Reader, _ int64, ifAbsent bool, _ map[string]string) error {
 	p := l.path(key)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err

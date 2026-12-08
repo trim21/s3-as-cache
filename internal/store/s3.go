@@ -7,7 +7,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
@@ -26,7 +26,7 @@ const defaultRegion = "us-east-1"
 type S3 struct {
 	bucket   string
 	client   *s3.Client
-	uploader *manager.Uploader
+	uploader *transfermanager.Client
 }
 
 func NewS3(cfg S3Config) (*S3, error) {
@@ -55,9 +55,9 @@ func NewS3(cfg S3Config) (*S3, error) {
 	return &S3{
 		bucket: cfg.Bucket,
 		client: client,
-		uploader: manager.NewUploader(client, func(u *manager.Uploader) {
-			u.PartSize = 64 << 20
-			u.Concurrency = 4
+		uploader: transfermanager.New(client, func(o *transfermanager.Options) {
+			o.PartSizeBytes = 64 << 20
+			o.Concurrency = 4
 		}),
 	}, nil
 }
@@ -117,7 +117,7 @@ func (s *S3) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	return out.Body, nil
 }
 
-func (s *S3) Put(ctx context.Context, key string, body io.Reader, size int64, ifAbsent bool) error {
+func (s *S3) Put(ctx context.Context, key string, body io.Reader, size int64, ifAbsent bool, metadata map[string]string) error {
 	if ifAbsent {
 		// Not every S3-compatible backend enforces If-None-Match, so probe first
 		// and keep the conditional header as the atomic backstop.
@@ -130,10 +130,12 @@ func (s *S3) Put(ctx context.Context, key string, body io.Reader, size int64, if
 	}
 
 	if size > maxSinglePut {
-		_, err := s.uploader.Upload(ctx, &s3.PutObjectInput{
-			Bucket: aws.String(s.bucket),
-			Key:    aws.String(key),
-			Body:   body,
+		_, err := s.uploader.UploadObject(ctx, &transfermanager.UploadObjectInput{
+			Bucket:        aws.String(s.bucket),
+			Key:           aws.String(key),
+			Body:          body,
+			ContentLength: aws.Int64(size),
+			Metadata:      metadata,
 		})
 		return err
 	}
@@ -143,6 +145,7 @@ func (s *S3) Put(ctx context.Context, key string, body io.Reader, size int64, if
 		Key:           aws.String(key),
 		Body:          body,
 		ContentLength: aws.Int64(size),
+		Metadata:      metadata,
 	}
 	if ifAbsent {
 		in.IfNoneMatch = aws.String("*")

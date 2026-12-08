@@ -33,5 +33,6 @@ type Store interface {
 	Get(ctx context.Context, key string) (io.ReadCloser, error)
 	// Put stores size bytes from body under key. When ifAbsent is set the write
 	// must not replace an existing object and returns ErrAlreadyExists instead.
-	Put(ctx context.Context, key string, body io.Reader, size int64, ifAbsent bool) error
+	// metadata is attached to the object when the backend supports it.
+	Put(ctx context.Context, key string, body io.Reader, size int64, ifAbsent bool, metadata map[string]string) error
 }

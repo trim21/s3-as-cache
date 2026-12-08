@@ -58,15 +58,15 @@ func TestS3StoreIntegration(t *testing.T) {
 		t.Fatalf("expected an empty prefix, got %d object(s)", len(objects))
 	}
 
-	if err := st.Put(ctx, key, strings.NewReader("first"), int64(len("first")), true); err != nil {
+	if err := st.Put(ctx, key, strings.NewReader("first"), int64(len("first")), true, nil); err != nil {
 		t.Fatalf("put: %v", err)
 	}
 
-	if err := st.Put(ctx, key, strings.NewReader("second"), int64(len("second")), true); !errors.Is(err, ErrAlreadyExists) {
+	if err := st.Put(ctx, key, strings.NewReader("second"), int64(len("second")), true, nil); !errors.Is(err, ErrAlreadyExists) {
 		t.Fatalf("conditional put over an existing object = %v, want ErrAlreadyExists", err)
 	}
 
-	if err := st.Put(ctx, key, strings.NewReader("second"), int64(len("second")), false); err != nil {
+	if err := st.Put(ctx, key, strings.NewReader("second"), int64(len("second")), false, map[string]string{"cache-key": "k1"}); err != nil {
 		t.Fatalf("overwrite: %v", err)
 	}
 
@@ -108,6 +108,17 @@ func TestS3StoreIntegration(t *testing.T) {
 
 	if _, err := st.Get(ctx, prefix+"absent.tar.zst"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("get missing object = %v, want ErrNotFound", err)
+	}
+
+	headObject, err := st.client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(st.bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		t.Fatalf("head: %v", err)
+	}
+	if got := headObject.Metadata["cache-key"]; got != "k1" {
+		t.Fatalf("metadata cache-key = %q, want %q", got, "k1")
 	}
 }
 

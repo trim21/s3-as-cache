@@ -47,6 +47,9 @@ const saveDescription = `Archive every --path and upload the result under S3CACH
 
   S3CACHE_OVERWRITE         true to replace an existing entry instead of keeping it
 
+--metadata key=value attaches extra S3 user metadata to the uploaded object and
+may be repeated. It is for debugging only; restore never reads it.
+
 Run "s3cache --help" for the shared environment options.`
 
 const restoreDescription = `Restore the newest archive matching S3CACHE_KEY, falling back to the
