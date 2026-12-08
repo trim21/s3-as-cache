@@ -3,6 +3,7 @@ package archive
 import (
 	"archive/tar"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -69,6 +70,9 @@ func TestCreateExtractRoundTrip(t *testing.T) {
 			if manifest.Compression != string(compression) {
 				t.Fatalf("manifest compression = %q", manifest.Compression)
 			}
+			if manifest.Version != currentArchiveVersion {
+				t.Fatalf("manifest version = %d, want %d", manifest.Version, currentArchiveVersion)
+			}
 			if _, err := os.Stat(extractedPath(root, "/"+manifestName)); err == nil {
 				t.Fatal("the manifest must not be extracted onto the filesystem")
 			}
@@ -102,6 +106,60 @@ func TestCreateExtractRoundTrip(t *testing.T) {
 				t.Fatalf("symlink = %q, %v", target, err)
 			}
 		})
+	}
+}
+
+func TestCreateExtractHardlinks(t *testing.T) {
+	src := t.TempDir()
+	content := strings.Repeat("x", 64<<10)
+	first := filepath.Join(src, "deps", "a.bin")
+	second := filepath.Join(src, "deps", "b.bin")
+	writeTestFile(t, first, content, 0o644)
+	if err := os.Link(first, second); err != nil {
+		t.Skipf("hardlinks are not available: %v", err)
+	}
+	info, err := os.Stat(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := hardlinkKey(info); !ok {
+		t.Skip("hardlinks are not detected on this platform")
+	}
+
+	var buf bytes.Buffer
+	stats, err := Create(&buf, []string{src}, CompressionNone, testManifest(src))
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if stats.Files != 2 || stats.Bytes != int64(len(content)) {
+		t.Fatalf("unexpected stats %+v", stats)
+	}
+	if buf.Len() >= 2*len(content) {
+		t.Fatalf("archive is %d bytes, the hardlinked content was stored twice", buf.Len())
+	}
+
+	root := t.TempDir()
+	extracted, _, err := Extract(&buf, CompressionNone, root)
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if extracted.Files != 2 || extracted.Bytes != int64(len(content)) {
+		t.Fatalf("unexpected extracted stats %+v", extracted)
+	}
+
+	restoredFirst, err := os.Stat(extractedPath(root, first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoredSecond, err := os.Stat(extractedPath(root, second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(restoredFirst, restoredSecond) {
+		t.Fatal("restored hardlinks must share one inode")
+	}
+	if body, err := os.ReadFile(extractedPath(root, second)); err != nil || string(body) != content {
+		t.Fatalf("restored b.bin = %d bytes, %v", len(body), err)
 	}
 }
 
@@ -198,6 +256,34 @@ func TestExtractKeepsPathsInsideRoot(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(root), "escape.txt")); err == nil {
 		t.Fatal("entry escaped the extraction root")
+	}
+}
+
+func TestExtractRejectsNewerArchiveVersion(t *testing.T) {
+	body, err := json.Marshal(Manifest{Version: currentArchiveVersion + 1, CreatedAt: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     manifestName,
+		Mode:     0o644,
+		Size:     int64(len(body)),
+		Typeflag: tar.TypeReg,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := Extract(&buf, CompressionNone, t.TempDir()); !errors.Is(err, ErrUnsupportedVersion) {
+		t.Fatalf("err = %v, want ErrUnsupportedVersion", err)
 	}
 }
 

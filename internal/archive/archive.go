@@ -33,8 +33,17 @@ const manifestName = "./.s3cache.json"
 // it was not written by this tool.
 var ErrMissingManifest = errors.New("archive does not start with a manifest")
 
+// ErrUnsupportedVersion means the archive was written by a newer format than
+// this tool understands, so reading it could silently lose content.
+var ErrUnsupportedVersion = errors.New("unsupported archive version")
+
+// currentArchiveVersion is the format version this tool writes. Archives from
+// before the version field existed decode as 0 and are still readable.
+const currentArchiveVersion = 1
+
 // Manifest describes what an archive contains.
 type Manifest struct {
+	Version     int       `json:"version"`
 	Paths       []string  `json:"paths"`
 	Compression string    `json:"compression"`
 	Platform    string    `json:"platform,omitempty"`
@@ -48,10 +57,11 @@ type Stats struct {
 }
 
 type entry struct {
-	path string
-	name string
-	info fs.FileInfo
-	link string
+	path     string
+	name     string
+	info     fs.FileInfo
+	link     string
+	hardlink bool
 }
 
 // Create writes a compressed tar stream of patterns to w, prefixed with the
@@ -65,8 +75,12 @@ func Create(w io.Writer, patterns []string, compression Compression, manifest Ma
 
 	var stats Stats
 	for _, e := range entries {
-		if e.info.Mode().IsRegular() {
-			stats.Files++
+		if !e.info.Mode().IsRegular() {
+			continue
+		}
+		stats.Files++
+		// A hardlink is an extra name for bytes already counted under the first.
+		if !e.hardlink {
 			stats.Bytes += e.info.Size()
 		}
 	}
@@ -92,10 +106,17 @@ func Create(w io.Writer, patterns []string, compression Compression, manifest Ma
 			return Stats{}, fmt.Errorf("describe %s: %w", e.path, err)
 		}
 		header.Name = e.name
+		if e.hardlink {
+			// The first name carries the content; every further name is a link
+			// to it, so the bytes are stored once.
+			header.Typeflag = tar.TypeLink
+			header.Size = 0
+			header.Linkname = e.link
+		}
 		if err := tw.WriteHeader(header); err != nil {
 			return Stats{}, err
 		}
-		if !e.info.Mode().IsRegular() {
+		if e.hardlink || !e.info.Mode().IsRegular() {
 			continue
 		}
 		if err := writeFile(tw, e.path); err != nil {
@@ -163,6 +184,10 @@ func Extract(r io.Reader, compression Compression, root string) (Stats, Manifest
 			if err := json.NewDecoder(tr).Decode(&manifest); err != nil {
 				return stats, manifest, fmt.Errorf("read archive manifest: %w", err)
 			}
+			if manifest.Version > currentArchiveVersion {
+				return stats, manifest, fmt.Errorf("%w: archive is version %d, this tool reads up to %d",
+					ErrUnsupportedVersion, manifest.Version, currentArchiveVersion)
+			}
 			continue
 		}
 
@@ -207,6 +232,21 @@ func Extract(r io.Reader, compression Compression, root string) (Stats, Manifest
 			if err := os.Symlink(header.Linkname, target); err != nil {
 				return stats, manifest, err
 			}
+		case tar.TypeLink:
+			linkTarget := strings.TrimPrefix(path.Clean("/"+header.Linkname), "/")
+			if linkTarget == "" {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return stats, manifest, err
+			}
+			if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return stats, manifest, err
+			}
+			if err := os.Link(filepath.Join(root, filepath.FromSlash(linkTarget)), target); err != nil {
+				return stats, manifest, err
+			}
+			stats.Files++
 		}
 	}
 
@@ -226,6 +266,8 @@ func Extract(r io.Reader, compression Compression, root string) (Stats, Manifest
 }
 
 func writeManifest(tw *tar.Writer, manifest Manifest) error {
+	manifest.Version = currentArchiveVersion
+
 	body, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return err
@@ -266,6 +308,7 @@ func collect(patterns []string) ([]entry, error) {
 	}
 
 	var entries []entry
+	hardlinks := make(map[inodeKey]string)
 	for _, root := range roots {
 		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
@@ -282,18 +325,23 @@ func collect(patterns []string) ([]entry, error) {
 			if err != nil {
 				return err
 			}
-			switch {
-			case info.IsDir(), info.Mode().IsRegular():
-			case info.Mode()&fs.ModeSymlink != 0:
-			default:
-				return nil
-			}
 
 			e := entry{path: p, name: entryName(p), info: info}
-			if info.Mode()&fs.ModeSymlink != 0 {
+			switch {
+			case info.Mode().IsRegular():
+				if key, ok := hardlinkKey(info); ok {
+					if target, seen := hardlinks[key]; seen {
+						e.link, e.hardlink = target, true
+					} else {
+						hardlinks[key] = e.name
+					}
+				}
+			case info.Mode()&fs.ModeSymlink != 0:
 				if e.link, err = os.Readlink(p); err != nil {
 					return err
 				}
+			case !info.IsDir():
+				return nil
 			}
 			entries = append(entries, e)
 			return nil

@@ -102,10 +102,11 @@ Archived entry types:
 | directory | mode; contents restore into it |
 | regular file | mode, mtime, contents (owner/group from the tar header are ignored on restore) |
 | symlink | link target verbatim (relative targets stay relative) |
+| hardlink | contents stored once under the first name; later names are `TypeLink` entries pointing at it, so restore shares one inode |
 
-Special files (fifos, sockets, devices) and hardlinks are skipped when saving and
-ignored when restoring. Directory modes are applied after their contents are
-extracted, so a read-only directory can still be filled.
+Special files (fifos, sockets, devices) are skipped when saving and ignored when
+restoring. Directory modes are applied after their contents are extracted, so a
+read-only directory can still be filled.
 
 ### Manifest
 
@@ -129,6 +130,7 @@ The body is UTF-8 JSON:
 
 ```json
 {
+  "version": 1,
   "paths": [
     "/home/runner/.cargo/registry",
     "!/home/runner/.cargo/registry/cache"
@@ -141,6 +143,7 @@ The body is UTF-8 JSON:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
+| `version` | integer | archive format version; a reader refuses an archive stamped newer than the versions it understands. Archives written before the field existed decode as `0` and are still readable |
 | `paths` | string array | the `--path` patterns as given, normalised (`~` expanded, made absolute, `!` excludes kept with their prefix) |
 | `compression` | string | `zstd`, `gzip` or `none`, written by the archiver so it always matches the stream |
 | `platform` | string, optional | the platform segment this archive was saved under; absent or empty for cross-platform caches |
@@ -169,7 +172,8 @@ s3://build-cache/ci/linux-amd64/linux-3f1a....tar.zst
 whose first tar entry is
 
 ```json
-{"paths":["/home/runner/.cargo/registry","/home/runner/work/app/target"],
+{"version":1,
+ "paths":["/home/runner/.cargo/registry","/home/runner/work/app/target"],
  "compression":"zstd","platform":"linux-amd64","created_at":"2026-11-01T09:41:12Z"}
 ```
 
@@ -194,6 +198,14 @@ Guaranteed to readers of this format, and safe to change without breaking them:
 - adding new compression values — the extension tells a reader how to decompress,
   and unknown extensions are simply not matched;
 - writing extra tar entries of the documented types, after the manifest.
+
+Version 1 is the first versioned format; the only difference from the
+unversioned archives before it is that it may contain hardlink entries.
+
+The manifest `version` is the escape hatch for anything that would make an older
+reader mis-extract: bump it, and a reader that does not know the new version
+refuses the archive (`ErrUnsupportedVersion`) instead of writing a partial
+restore.
 
 Breaking, and therefore only allowed with a new layout (add a segment such as
 `v2/` to the object path, or a new manifest name):
