@@ -1,16 +1,20 @@
 package cli
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/trim21/s3-as-cache/internal/archive"
 	"github.com/trim21/s3-as-cache/internal/store"
 )
 
@@ -140,14 +144,26 @@ func TestSaveThenRestore(t *testing.T) {
 	}
 }
 
-// recordingStore captures the metadata of the last Put before delegating to a
-// Local store.
+// recordingStore captures the metadata of the last Put and lets a test control
+// what Head reports, on top of a Local store.
 type recordingStore struct {
 	*store.Local
-	metadata map[string]string
+	headMetadata map[string]string
+	metadata     map[string]string
+	puts         int
+}
+
+func (r *recordingStore) Head(ctx context.Context, key string) (store.Object, error) {
+	obj, err := r.Local.Head(ctx, key)
+	if err != nil {
+		return obj, err
+	}
+	obj.Metadata = r.headMetadata
+	return obj, nil
 }
 
 func (r *recordingStore) Put(ctx context.Context, key string, body io.Reader, size int64, ifAbsent bool, metadata map[string]string) error {
+	r.puts++
 	r.metadata = metadata
 	return r.Local.Put(ctx, key, body, size, ifAbsent, metadata)
 }
@@ -166,8 +182,8 @@ func TestSavePassesMetadata(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := Run(context.Background(), []string{
 		"save", "--path", deps,
-		"--metadata", "Build-Id=42",
-		"--metadata", "note=hello world",
+		"--metadata", "user.Build-Id=42",
+		"--metadata", "user.note=hello world",
 	}, Options{
 		Stdout: &stdout,
 		Stderr: &stderr,
@@ -179,10 +195,106 @@ func TestSavePassesMetadata(t *testing.T) {
 		t.Fatalf("save exited with %d:\n%s", code, stderr.String())
 	}
 
-	want := map[string]string{"build-id": "42", "note": "hello world"}
+	want := map[string]string{
+		"user.build-id":            "42",
+		"user.note":                "hello world",
+		archive.MetadataVersionKey: strconv.Itoa(archive.CurrentVersion),
+	}
 	if !reflect.DeepEqual(rec.metadata, want) {
 		t.Fatalf("metadata = %v, want %v", rec.metadata, want)
 	}
+}
+
+func TestSaveReplacesAnUnsupportedArchiveVersion(t *testing.T) {
+	clearEnv(t)
+	t.Setenv(envS3, "s3://bucket/ci")
+	t.Setenv(envKey, "k1")
+	t.Setenv(envAccessKey, "ak")
+	t.Setenv(envSecretKey, "sk")
+
+	rec := &recordingStore{Local: &store.Local{Root: t.TempDir()}}
+	deps := t.TempDir()
+	writeTestFile(t, filepath.Join(deps, "a.txt"), "a")
+
+	run := func() (int, string) {
+		var stdout, stderr bytes.Buffer
+		code := Run(context.Background(), []string{"save", "--path", deps}, Options{
+			Stdout: &stdout,
+			Stderr: &stderr,
+			OpenStore: func(store.S3Config) (store.Store, error) {
+				return rec, nil
+			},
+		})
+		return code, stderr.String()
+	}
+
+	if code, stderr := run(); code != 0 {
+		t.Fatalf("first save exited with %d:\n%s", code, stderr)
+	}
+
+	rec.headMetadata = map[string]string{
+		archive.MetadataVersionKey: strconv.Itoa(archive.CurrentVersion + 1),
+	}
+	code, stderr := run()
+	if code != 0 {
+		t.Fatalf("second save exited with %d:\n%s", code, stderr)
+	}
+	if rec.puts != 2 {
+		t.Fatalf("save put %d object(s), want the unsupported entry replaced", rec.puts)
+	}
+	if !strings.Contains(stderr, "unsupported archive version") {
+		t.Fatalf("expected a replacement notice, got:\n%s", stderr)
+	}
+}
+
+func TestRestoreIgnoresAnUnsupportedArchiveVersion(t *testing.T) {
+	h := newHarness(t)
+	h.env("s3://bucket/ci", "k1")
+	h.t.Setenv(envCompression, "none")
+
+	body := archiveWithVersion(t, archive.CurrentVersion+1)
+	platform := runtime.GOOS + "-" + runtime.GOARCH
+	key := "ci/" + platform + "/k1.tar"
+	if err := h.store.Put(context.Background(), key, bytes.NewReader(body), int64(len(body)), false, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout := h.run("restore")
+	if code != 0 || stdout != "" {
+		t.Fatalf("restore = (%d, %q), want a silent miss", code, stdout)
+	}
+	if !strings.Contains(h.stderr.String(), "unsupported archive version") {
+		t.Fatalf("expected a skip notice, got:\n%s", h.stderr.String())
+	}
+}
+
+// archiveWithVersion builds an uncompressed archive whose manifest claims the
+// given format version.
+func archiveWithVersion(t *testing.T, version int) []byte {
+	t.Helper()
+
+	body, err := json.Marshal(map[string]any{"version": version})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     "./.s3cache.json",
+		Mode:     0o644,
+		Size:     int64(len(body)),
+		Typeflag: tar.TypeReg,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }
 
 func TestRestoreFallsBackToPrefixKey(t *testing.T) {
@@ -498,6 +610,8 @@ func TestUsageErrors(t *testing.T) {
 		"unknown command": {"cheese"},
 		"missing path":    {"save"},
 		"bad metadata":    {"save", "--metadata", "nokey"},
+		"no prefix":       {"save", "--metadata", "note=x"},
+		"reserved key":    {"save", "--metadata", "cache.archive-version=9"},
 	}
 	for name, args := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,12 +35,31 @@ const manifestName = "./.s3cache.json"
 var ErrMissingManifest = errors.New("archive does not start with a manifest")
 
 // ErrUnsupportedVersion means the archive was written by a newer format than
-// this tool understands, so reading it could silently lose content.
+// this tool understands. The CLI treats it as a cache miss: the archive is
+// ignored on restore and replaced by the next save.
 var ErrUnsupportedVersion = errors.New("unsupported archive version")
 
-// currentArchiveVersion is the format version this tool writes. Archives from
-// before the version field existed decode as 0 and are still readable.
-const currentArchiveVersion = 1
+// CurrentVersion is the format version this tool writes. Archives from before
+// the version field existed decode as 0 and are still readable.
+const CurrentVersion = 1
+
+// MetadataVersionKey is the object metadata key holding CurrentVersion, so a
+// save can tell from a HEAD whether the stored archive is still readable.
+const MetadataVersionKey = "cache.archive-version"
+
+// SupportedVersion reports whether object metadata describes an archive this
+// tool can read. Objects without the key predate it and are readable.
+func SupportedVersion(metadata map[string]string) bool {
+	raw, ok := metadata[MetadataVersionKey]
+	if !ok {
+		return true
+	}
+	version, err := strconv.Atoi(raw)
+	if err != nil {
+		return false
+	}
+	return version <= CurrentVersion
+}
 
 // Manifest describes what an archive contains.
 type Manifest struct {
@@ -184,9 +204,9 @@ func Extract(r io.Reader, compression Compression, root string) (Stats, Manifest
 			if err := json.NewDecoder(tr).Decode(&manifest); err != nil {
 				return stats, manifest, fmt.Errorf("read archive manifest: %w", err)
 			}
-			if manifest.Version > currentArchiveVersion {
+			if manifest.Version > CurrentVersion {
 				return stats, manifest, fmt.Errorf("%w: archive is version %d, this tool reads up to %d",
-					ErrUnsupportedVersion, manifest.Version, currentArchiveVersion)
+					ErrUnsupportedVersion, manifest.Version, CurrentVersion)
 			}
 			continue
 		}
@@ -266,7 +286,7 @@ func Extract(r io.Reader, compression Compression, root string) (Stats, Manifest
 }
 
 func writeManifest(tw *tar.Writer, manifest Manifest) error {
-	manifest.Version = currentArchiveVersion
+	manifest.Version = CurrentVersion
 
 	body, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {

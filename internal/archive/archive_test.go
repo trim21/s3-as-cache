@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -70,8 +71,8 @@ func TestCreateExtractRoundTrip(t *testing.T) {
 			if manifest.Compression != string(compression) {
 				t.Fatalf("manifest compression = %q", manifest.Compression)
 			}
-			if manifest.Version != currentArchiveVersion {
-				t.Fatalf("manifest version = %d, want %d", manifest.Version, currentArchiveVersion)
+			if manifest.Version != CurrentVersion {
+				t.Fatalf("manifest version = %d, want %d", manifest.Version, CurrentVersion)
 			}
 			if _, err := os.Stat(extractedPath(root, "/"+manifestName)); err == nil {
 				t.Fatal("the manifest must not be extracted onto the filesystem")
@@ -160,6 +161,26 @@ func TestCreateExtractHardlinks(t *testing.T) {
 	}
 	if body, err := os.ReadFile(extractedPath(root, second)); err != nil || string(body) != content {
 		t.Fatalf("restored b.bin = %d bytes, %v", len(body), err)
+	}
+}
+
+func TestSupportedVersion(t *testing.T) {
+	tests := map[string]struct {
+		metadata map[string]string
+		want     bool
+	}{
+		"no metadata":    {metadata: nil, want: true},
+		"current format": {metadata: map[string]string{MetadataVersionKey: strconv.Itoa(CurrentVersion)}, want: true},
+		"older format":   {metadata: map[string]string{MetadataVersionKey: "0"}, want: true},
+		"newer format":   {metadata: map[string]string{MetadataVersionKey: strconv.Itoa(CurrentVersion + 1)}, want: false},
+		"unparsable":     {metadata: map[string]string{MetadataVersionKey: "v1"}, want: false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := SupportedVersion(tt.metadata); got != tt.want {
+				t.Fatalf("SupportedVersion(%v) = %t, want %t", tt.metadata, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -260,7 +281,7 @@ func TestExtractKeepsPathsInsideRoot(t *testing.T) {
 }
 
 func TestExtractRejectsNewerArchiveVersion(t *testing.T) {
-	body, err := json.Marshal(Manifest{Version: currentArchiveVersion + 1, CreatedAt: time.Now().UTC()})
+	body, err := json.Marshal(Manifest{Version: CurrentVersion + 1, CreatedAt: time.Now().UTC()})
 	if err != nil {
 		t.Fatal(err)
 	}

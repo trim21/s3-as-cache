@@ -64,10 +64,10 @@ failure.
 | `S3CACHE_OVERWRITE` | save | `true` to replace an existing entry instead of keeping it |
 
 Flags, all repeatable: `save` takes `--path` (file, directory or glob, `**` and
-`!pattern` supported) and `--metadata key=value` to attach extra S3 user metadata
-to the uploaded object for debugging (keys are lowercased; restore never reads
-it); `restore` takes `--restore-key` (prefix fallback, tried in order) and no
-paths at all.
+`!pattern` supported) and `--metadata prefix.key=value` to attach extra object
+metadata (`user.*` is yours for debugging, `cache.*` is reserved for s3cache,
+which records the archive format version there); `restore` takes `--restore-key`
+(prefix fallback, tried in order) and no paths at all.
 
 Booleans accept anything `strconv.ParseBool` understands (`true`, `1`, `TRUE`).
 A blank variable counts as unset, so an exported but empty `S3CACHE_KEY` is

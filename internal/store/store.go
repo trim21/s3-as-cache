@@ -21,6 +21,9 @@ type Object struct {
 	Key          string
 	Size         int64
 	LastModified time.Time
+	// Metadata is the object's user metadata. A listing does not return it;
+	// Head does.
+	Metadata map[string]string
 }
 
 // Store is the minimal object storage surface the cache needs.

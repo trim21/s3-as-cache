@@ -59,21 +59,35 @@ conditionally (see [Writes](#writes)).
 
 Objects are immutable by default:
 
-- `save` sends `If-None-Match: *` on the PUT, and first probes with `HEAD` because
-  not every S3-compatible backend enforces the conditional header;
+- `save` probes with `HEAD` first, because not every S3-compatible backend
+  enforces the conditional header, and sends `If-None-Match: *` on the PUT as the
+  atomic backstop;
 - an existing object therefore short-circuits the upload and the command exits 0
   with `cache entry "<key>" already exists, not overwriting`;
+- an object stamped with an archive version newer than the running tool is the
+  exception: it is unusable here, so `save` replaces it;
 - `S3CACHE_OVERWRITE=true` drops both the probe and the header and replaces the
   object.
 
 A cache key is therefore a claim on content: reusing a key with different
-content is only possible with an explicit overwrite.
+content is only possible with an explicit overwrite or an unsupported archive
+version.
 
 Objects up to 5 GiB are written with a single `PutObject`, larger archives go
 through a multipart upload (64 MiB parts, 4 in flight). No tagging or content
-type is set. `save --metadata key=value` attaches S3 user metadata (sent as
-`x-amz-meta-<key>`); it exists for debugging only and readers must not depend on
-it.
+type is set.
+
+### Object metadata
+
+Every save stamps the object with `x-amz-meta-cache.archive-version`, the format
+version from the [manifest](#manifest). It lets a later save decide from the HEAD
+alone whether the stored archive is still readable, without downloading it.
+
+`save --metadata prefix.key=value` adds more metadata, repeatable. The prefix
+namespaces the key: `user.*` is free-form data for debugging, `cache.*` is
+reserved for s3cache. Keys are lowercased and sent as
+`x-amz-meta-<prefix.key>`. Object metadata is informational; the manifest inside
+the archive is authoritative and restore never reads object metadata.
 
 ## Archive
 
@@ -143,7 +157,7 @@ The body is UTF-8 JSON:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `version` | integer | archive format version; a reader refuses an archive stamped newer than the versions it understands. Archives written before the field existed decode as `0` and are still readable |
+| `version` | integer | archive format version; a reader treats an archive stamped newer than the versions it understands as a cache miss. Archives written before the field existed decode as `0` and are still readable |
 | `paths` | string array | the `--path` patterns as given, normalised (`~` expanded, made absolute, `!` excludes kept with their prefix) |
 | `compression` | string | `zstd`, `gzip` or `none`, written by the archiver so it always matches the stream |
 | `platform` | string, optional | the platform segment this archive was saved under; absent or empty for cross-platform caches |
@@ -204,8 +218,8 @@ unversioned archives before it is that it may contain hardlink entries.
 
 The manifest `version` is the escape hatch for anything that would make an older
 reader mis-extract: bump it, and a reader that does not know the new version
-refuses the archive (`ErrUnsupportedVersion`) instead of writing a partial
-restore.
+ignores the archive as a cache miss instead of writing a partial restore; the
+next save replaces it because the object metadata advertises the newer version.
 
 Breaking, and therefore only allowed with a new layout (add a segment such as
 `v2/` to the object path, or a new manifest name):

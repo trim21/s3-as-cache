@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,9 +44,16 @@ func newSaveCommand(opts Options) *cobra.Command {
 	return cmd
 }
 
-// parseMetadata turns --metadata key=value pairs into the map the store attaches
-// to the object. Keys are lowercased because S3 treats user metadata keys as
-// case insensitive and returns them lowercase.
+const (
+	userMetadataPrefix  = "user."
+	cacheMetadataPrefix = "cache."
+)
+
+// parseMetadata turns --metadata prefix.key=value pairs into the metadata the
+// store attaches to the object. The prefix namespaces the key: "user." is data
+// for humans, "cache." is reserved for s3cache itself. Keys are lowercased
+// because S3 treats user metadata keys as case insensitive and returns them
+// lowercase.
 func parseMetadata(values []string) (map[string]string, error) {
 	if len(values) == 0 {
 		return nil, nil
@@ -54,16 +62,35 @@ func parseMetadata(values []string) (map[string]string, error) {
 	metadata := make(map[string]string, len(values))
 	for _, pair := range values {
 		key, value, ok := strings.Cut(pair, "=")
-		key = strings.TrimSpace(key)
+		key = strings.ToLower(strings.TrimSpace(key))
 		if !ok || key == "" {
-			return nil, usagef("--metadata %q: want key=value with a non-empty key", pair)
+			return nil, usagef("--metadata %q: want prefix.key=value", pair)
+		}
+		if !strings.HasPrefix(key, userMetadataPrefix) && !strings.HasPrefix(key, cacheMetadataPrefix) {
+			return nil, usagef("--metadata %q: the key must start with %q or %q", pair, userMetadataPrefix, cacheMetadataPrefix)
+		}
+		if key == userMetadataPrefix || key == cacheMetadataPrefix {
+			return nil, usagef("--metadata %q: the key after the prefix must not be empty", pair)
+		}
+		if key == archive.MetadataVersionKey {
+			return nil, usagef("--metadata %q: %s is managed by s3cache", pair, archive.MetadataVersionKey)
 		}
 		if strings.ContainsAny(key+value, "\x00\n\r") {
 			return nil, usagef("--metadata %q must not contain control characters", pair)
 		}
-		metadata[strings.ToLower(key)] = value
+		metadata[key] = value
 	}
 	return metadata, nil
+}
+
+// withArchiveVersion stamps the object with the format version, so the next save
+// can decide from a HEAD whether the stored archive is still usable.
+func withArchiveVersion(metadata map[string]string) map[string]string {
+	if metadata == nil {
+		metadata = make(map[string]string, 1)
+	}
+	metadata[archive.MetadataVersionKey] = strconv.Itoa(archive.CurrentVersion)
+	return metadata
 }
 
 func runSave(ctx context.Context, opts Options, paths []string, metadata map[string]string) error {
@@ -97,13 +124,20 @@ func runSave(ctx context.Context, opts Options, paths []string, metadata map[str
 	}
 
 	objectKey := sess.prefix + cachekey.ArchiveKey(cacheKey, sess.comp.Extension())
-	if !conf.overwrite {
+	overwrite := conf.overwrite
+	if !overwrite {
 		// Probing before archiving keeps a repeated save from tarring everything
 		// for nothing; Put's conditional write stays the atomic backstop.
-		switch _, err := sess.store.Head(ctx, objectKey); {
+		switch existing, err := sess.store.Head(ctx, objectKey); {
 		case err == nil:
-			log.infof("cache entry %q already exists, not overwriting", cacheKey)
-			return nil
+			if archive.SupportedVersion(existing.Metadata) {
+				log.infof("cache entry %q already exists, not overwriting", cacheKey)
+				return nil
+			}
+			// An archive from a newer format is unusable to this tool, so replace
+			// it instead of keeping a cache entry nobody here can read.
+			log.infof("cache entry %q has an unsupported archive version, replacing it", cacheKey)
+			overwrite = true
 		case !errors.Is(err, store.ErrNotFound):
 			return failuref("check cache entry %s: %w", cacheKey, err)
 		}
@@ -140,7 +174,7 @@ func runSave(ctx context.Context, opts Options, paths []string, metadata map[str
 		return failuref("rewind temporary archive: %w", err)
 	}
 
-	err = sess.store.Put(ctx, objectKey, tmp, size, !conf.overwrite, metadata)
+	err = sess.store.Put(ctx, objectKey, tmp, size, !overwrite, withArchiveVersion(metadata))
 	if errors.Is(err, store.ErrAlreadyExists) {
 		log.infof("cache entry %q already exists, not overwriting", cacheKey)
 		return nil

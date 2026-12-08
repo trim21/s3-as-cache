@@ -99,6 +99,7 @@ func (s *S3) Head(ctx context.Context, key string) (Object, error) {
 		Key:          key,
 		Size:         aws.ToInt64(out.ContentLength),
 		LastModified: aws.ToTime(out.LastModified),
+		Metadata:     out.Metadata,
 	}, nil
 }
 

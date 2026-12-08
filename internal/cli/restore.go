@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -96,6 +97,10 @@ func runRestore(ctx context.Context, opts Options, restoreKeys []string) error {
 	stats, manifest, extractErr := archive.Extract(body, sess.comp, "/")
 	if closeErr := body.Close(); extractErr == nil && closeErr != nil {
 		extractErr = closeErr
+	}
+	if errors.Is(extractErr, archive.ErrUnsupportedVersion) {
+		log.infof("cache entry %q has an unsupported archive version, ignoring it", match.Key)
+		return nil
 	}
 	if extractErr != nil {
 		return failuref("extract %s: %w", match.Key, extractErr)
