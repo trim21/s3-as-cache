@@ -182,8 +182,8 @@ func TestSavePassesMetadata(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := Run(context.Background(), []string{
 		"save", "--path", deps,
-		"--metadata", "user.Build-Id=42",
-		"--metadata", "user.note=hello world",
+		"--metadata", "Build-Id=42",
+		"--metadata", "note=hello world",
 	}, Options{
 		Stdout: &stdout,
 		Stderr: &stderr,
@@ -610,8 +610,6 @@ func TestUsageErrors(t *testing.T) {
 		"unknown command": {"cheese"},
 		"missing path":    {"save"},
 		"bad metadata":    {"save", "--metadata", "nokey"},
-		"no prefix":       {"save", "--metadata", "note=x"},
-		"reserved key":    {"save", "--metadata", "cache.archive-version=9"},
 	}
 	for name, args := range tests {
 		t.Run(name, func(t *testing.T) {

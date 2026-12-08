@@ -47,10 +47,9 @@ const saveDescription = `Archive every --path and upload the result under S3CACH
 
   S3CACHE_OVERWRITE         true to replace an existing entry instead of keeping it
 
---metadata prefix.key=value attaches object metadata and may be repeated. Keys
-prefixed "user." are yours, for debugging; keys prefixed "cache." are reserved
-for s3cache, which stores the archive format version there. Restore never reads
-metadata.
+--metadata key=value attaches extra object metadata for debugging and may be
+repeated. Keys are stored under the "user." namespace; s3cache keeps its own
+entries under "cache.", so the two never collide. Restore never reads metadata.
 
 Run "s3cache --help" for the shared environment options.`
 

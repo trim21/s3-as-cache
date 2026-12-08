@@ -83,11 +83,11 @@ Every save stamps the object with `x-amz-meta-cache.archive-version`, the format
 version from the [manifest](#manifest). It lets a later save decide from the HEAD
 alone whether the stored archive is still readable, without downloading it.
 
-`save --metadata prefix.key=value` adds more metadata, repeatable. The prefix
-namespaces the key: `user.*` is free-form data for debugging, `cache.*` is
-reserved for s3cache. Keys are lowercased and sent as
-`x-amz-meta-<prefix.key>`. Object metadata is informational; the manifest inside
-the archive is authoritative and restore never reads object metadata.
+`save --metadata key=value` adds more metadata, repeatable. User keys are stored
+namespaced as `x-amz-meta-user.<key>`, so they cannot collide with the entries
+s3cache keeps for itself under `x-amz-meta-cache.*`. Keys are lowercased. Object
+metadata is informational; the manifest inside the archive is authoritative and
+restore never reads object metadata.
 
 ## Archive
 

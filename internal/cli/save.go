@@ -39,21 +39,16 @@ func newSaveCommand(opts Options) *cobra.Command {
 	}
 
 	cmd.Flags().StringArrayVar(&paths, "path", nil, "file, directory or glob pattern to cache (repeatable; supports ** and !pattern)")
-	cmd.Flags().StringArrayVar(&metadata, "metadata", nil, "extra S3 user metadata as key=value, for debugging (repeatable)")
+	cmd.Flags().StringArrayVar(&metadata, "metadata", nil, "extra object metadata as key=value, stored under user.* (repeatable)")
 
 	return cmd
 }
 
-const (
-	userMetadataPrefix  = "user."
-	cacheMetadataPrefix = "cache."
-)
+const userMetadataPrefix = "user."
 
-// parseMetadata turns --metadata prefix.key=value pairs into the metadata the
-// store attaches to the object. The prefix namespaces the key: "user." is data
-// for humans, "cache." is reserved for s3cache itself. Keys are lowercased
-// because S3 treats user metadata keys as case insensitive and returns them
-// lowercase.
+// parseMetadata turns --metadata key=value pairs into the metadata the user
+// wants on the object. Keys are lowercased because S3 treats user metadata keys
+// as case insensitive and returns them lowercase.
 func parseMetadata(values []string) (map[string]string, error) {
 	if len(values) == 0 {
 		return nil, nil
@@ -64,16 +59,7 @@ func parseMetadata(values []string) (map[string]string, error) {
 		key, value, ok := strings.Cut(pair, "=")
 		key = strings.ToLower(strings.TrimSpace(key))
 		if !ok || key == "" {
-			return nil, usagef("--metadata %q: want prefix.key=value", pair)
-		}
-		if !strings.HasPrefix(key, userMetadataPrefix) && !strings.HasPrefix(key, cacheMetadataPrefix) {
-			return nil, usagef("--metadata %q: the key must start with %q or %q", pair, userMetadataPrefix, cacheMetadataPrefix)
-		}
-		if key == userMetadataPrefix || key == cacheMetadataPrefix {
-			return nil, usagef("--metadata %q: the key after the prefix must not be empty", pair)
-		}
-		if key == archive.MetadataVersionKey {
-			return nil, usagef("--metadata %q: %s is managed by s3cache", pair, archive.MetadataVersionKey)
+			return nil, usagef("--metadata %q: want key=value with a non-empty key", pair)
 		}
 		if strings.ContainsAny(key+value, "\x00\n\r") {
 			return nil, usagef("--metadata %q must not contain control characters", pair)
@@ -83,11 +69,13 @@ func parseMetadata(values []string) (map[string]string, error) {
 	return metadata, nil
 }
 
-// withArchiveVersion stamps the object with the format version, so the next save
-// can decide from a HEAD whether the stored archive is still usable.
-func withArchiveVersion(metadata map[string]string) map[string]string {
-	if metadata == nil {
-		metadata = make(map[string]string, 1)
+// objectMetadata namespaces the user's metadata under "user." and adds the
+// cache's own entries, so the two kinds stay distinguishable on the stored
+// object.
+func objectMetadata(user map[string]string) map[string]string {
+	metadata := make(map[string]string, len(user)+1)
+	for key, value := range user {
+		metadata[userMetadataPrefix+key] = value
 	}
 	metadata[archive.MetadataVersionKey] = strconv.Itoa(archive.CurrentVersion)
 	return metadata
@@ -174,7 +162,7 @@ func runSave(ctx context.Context, opts Options, paths []string, metadata map[str
 		return failuref("rewind temporary archive: %w", err)
 	}
 
-	err = sess.store.Put(ctx, objectKey, tmp, size, !overwrite, withArchiveVersion(metadata))
+	err = sess.store.Put(ctx, objectKey, tmp, size, !overwrite, objectMetadata(metadata))
 	if errors.Is(err, store.ErrAlreadyExists) {
 		log.infof("cache entry %q already exists, not overwriting", cacheKey)
 		return nil
